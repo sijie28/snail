@@ -35,6 +35,8 @@ const BOT_AFTER_MS = 20000;   // 等 20 秒没人来
 const POLL_MS = 1500;
 
 function newSid(){ return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+let VERSION = "random";   // ?v=cold 或 ?v=creepy
+try { VERSION = new URLSearchParams(location.search).get("v") || "random"; } catch(e){}
 let sid;
 try { sid = sessionStorage.getItem("snail_sid") || newSid(); sessionStorage.setItem("snail_sid", sid); }
 catch(e){ sid = newSid(); }
@@ -48,6 +50,7 @@ let waitStart = 0;
 let rendered = new Map();    // 消息编号 -> 气泡
 let typingEl = null;
 let busy = false;
+let pending = [];            // 自己刚发、还没拿到编号的气泡 {el, text}
 
 async function api(action, data = {}){
   const r = await fetch(API + "?action=" + action, {
@@ -82,6 +85,10 @@ function place(el, i){
   let after = null;
   for (const [j, e] of rendered) if (j > i && e !== el && (!after || j < after.j)) after = { j, e };
   if (after) chat.insertBefore(el, after.e);
+  else {
+    const p = pending.find(x => x.el !== el && x.el.parentNode);   // 还在发送中的放最后
+    if (p) chat.insertBefore(el, p.el);
+  }
   rendered.set(i, el);
 }
 
@@ -105,7 +112,7 @@ function showTyping(on){
 }
 
 function reset(){
-  chat.innerHTML = ""; rendered = new Map(); typingEl = null;
+  chat.innerHTML = ""; rendered = new Map(); typingEl = null; pending = [];
 }
 
 async function startWaiting(bot){
@@ -114,7 +121,7 @@ async function startWaiting(bot){
   setInput(false);
   system("waiting for someone", true);
   await api("leave").catch(()=>{});
-  handle(await api("join"));
+  handle(await api("join", { v: VERSION }));
 }
 
 function handle(s){
@@ -131,6 +138,13 @@ function handle(s){
     }
     for (const m of s.msgs){
       if (rendered.has(m.i)) continue;
+      if (m.mine && pending.length){
+        // 自己刚发的这句已经回来了：用原来那个气泡，不再多画一个
+        const p = pending.shift();
+        place(p.el, m.i);
+        morph(p.el, p.text, m.text);
+        continue;
+      }
       place(bubble(m.mine, m.text), m.i);
     }
     showTyping(!!s.typing);
@@ -156,11 +170,17 @@ async function sendMessage(){
   input.value = "";
   busy = true;
   const el = bubble(true, text);
+  const mine = { el, text };
+  pending.push(mine);
   try {
     const r = await api("send", { text });
     if (r.ok){
-      place(el, r.i);
-      morph(el, text, r.text);
+      const k = pending.indexOf(mine);
+      if (k >= 0){            // 轮询还没带回这句，就在这里处理
+        pending.splice(k, 1);
+        place(el, r.i);
+        morph(el, text, r.text);
+      }
       handle(await api("state"));
     } else if (r.error === "ended" || r.error === "no room") {
       endChat();
@@ -168,6 +188,8 @@ async function sendMessage(){
   } catch(e){
     system("signal lost.");
   }
+  const k2 = pending.indexOf(mine);
+  if (k2 >= 0) pending.splice(k2, 1);
   busy = false;
 }
 
@@ -175,7 +197,7 @@ async function poll(){
   try {
     if (mode === "waiting"){
       const bot = Date.now() - waitStart > BOT_AFTER_MS;
-      handle(await api("join", { bot }));
+      handle(await api("join", { bot, v: VERSION }));
     } else if (mode === "chat"){
       handle(await api("state"));
     }
@@ -189,7 +211,7 @@ input.addEventListener("keypress", e => { if (e.key === "Enter") sendMessage(); 
 (async () => {
   mode = "waiting"; waitStart = Date.now();
   system("waiting for someone", true);
-  try { handle(await api("join")); } catch(e){}
+  try { handle(await api("join", { v: VERSION })); } catch(e){}
   poll();
 })();
 </script>
