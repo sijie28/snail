@@ -37,9 +37,13 @@ const POLL_MS = 1500;
 function newSid(){ return Math.random().toString(36).slice(2) + Date.now().toString(36); }
 let VERSION = "random";   // ?v=cold 或 ?v=creepy
 try { VERSION = new URLSearchParams(location.search).get("v") || "random"; } catch(e){}
-let sid;
-try { sid = sessionStorage.getItem("snail_sid") || newSid(); sessionStorage.setItem("snail_sid", sid); }
-catch(e){ sid = newSid(); }
+// 每次打开或刷新网页 = 一个新的人，开始新的对话
+let sid = newSid();
+try {
+  const old = sessionStorage.getItem("snail_sid");
+  if (old) fetch("/api/chat?action=leave", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ sid: old }) }).catch(()=>{});
+  sessionStorage.setItem("snail_sid", sid);
+} catch(e){}
 
 const chat = document.getElementById("chat");
 const input = document.getElementById("message");
