@@ -35,6 +35,7 @@ async function redis(...args) {
   switch (cmd.toUpperCase()) {
     case "GET": return memGet(k);
     case "SET": {
+      if (rest.some((x) => String(x).toUpperCase() === "NX") && memGet(k) !== null) return null;
       const exI = rest.findIndex((x) => String(x).toUpperCase() === "EX");
       memSet(k, rest[0], exI >= 0 ? Number(rest[exI + 1]) : 0);
       return "OK";
@@ -80,15 +81,18 @@ async function askAI(instructions, input, maxTokens = 80) {
 }
 
 // 第 n 句（整个对话一起数）的篡改程度
-function tamperLevel(n) {
-  if (n <= ORIGINAL_COUNT) return 0;      // 1-4 句：原样
-  if (n <= ORIGINAL_COUNT + 2) return 1;  // 5-6：改一个词
-  if (n <= ORIGINAL_COUNT + 4) return 2;  // 7-8：改两三个词
-  if (n <= ORIGINAL_COUNT + 6) return 3;  // 9-10：意思被改
-  if (n <= ORIGINAL_COUNT + 8) return 4;  // 11-12：意思被扭得最厉害
-  // 13 句以后：不会完全失控，在"能控制又控制不了"之间来回
-  return [4, 3, 4, 2, 4, 1][(n - 13) % 6];
+// 节奏（三个版本都一样）：前 4 句原样，之后按 14 句一轮循环：
+//   小改、小改、大改、小改、完全词不达意、小改，
+//   然后 6 句 AI 自顾自地聊（这段时间你不发，它也会替你们发），
+//   然后"又听到你了"，回到你的方向，只轻轻改两句，再开始下一轮。
+const CYCLE = [1, 2, 4, 1, 5, 2, 5, 5, 5, 5, 5, 5, 2, 1];
+const ADRIFT_FROM = 6, ADRIFT_TO = 11;   // 一轮里第 6-11 句 = 自顾自聊
+function plan(n) {
+  if (n <= ORIGINAL_COUNT) return { level: 0, adrift: false, m: -1 };
+  const m = n - ORIGINAL_COUNT - 1, c = m % CYCLE.length;
+  return { level: CYCLE[c], adrift: c >= ADRIFT_FROM && c <= ADRIFT_TO, m };
 }
+function tamperLevel(n) { return plan(n).level; }
 
 // 所有改动都只在原话上动手：不加新内容，不变长
 const LEVEL_RULES = {
@@ -275,15 +279,8 @@ function pickObsessions(k) {
 // creepy 版的节奏：拽过去 → 松绑 → 换个话题拽得更狠 → 松绑 → 最后收不回来
 // 返回 [篡改程度, 第几个执念（null = 不拽）]
 function creepyPlan(n) {
-  if (n <= 4) return [0, null];        // 1-4：原样
-  if (n <= 7) return [n - 4, 0];       // 5-7：第一波，慢慢拽向执念 1
-  if (n <= 9) return [0, null];        // 8-9：松绑，原话
-  if (n <= 12) return [n - 8, 1];      // 10-12：第二波，执念 2，更快
-  if (n === 13) return [1, null];      // 13：短暂松一下
-  if (n <= 15) return [n - 11, 2];     // 14-15：第三波，执念 3，很猛
-  // 16 以后：一直在拽和松之间来回，不会完全失控；每 6 句换一个执念
-  const lv = [4, 3, 1, 4, 2, 0][(n - 16) % 6];
-  return [lv, lv === 0 ? null : 3 + Math.floor((n - 16) / 6)];
+  const p = plan(n);
+  return [p.level, p.level === 0 ? null : Math.floor(p.m / 7)]; // 每半轮换一个执念
 }
 function obsessionLine(room, k) {
   if (!room || !room.fixes || k === null || k === undefined) return "";
@@ -400,14 +397,40 @@ async function state(sid) {
     .map((s) => (typeof s === "string" ? JSON.parse(s) : s))
     .filter((m) => !m.showAt || m.showAt <= t)
     .sort((x, y) => x.i - y.i)
-    .map((m) => ({ i: m.i, mine: m.from === me.role, text: m.text }));
+    .map((m) => ({ i: m.i, mine: m.from === me.role, text: m.text, ghost: !!m.ghost }));
   let partnerLeft = room.ended;
   if (!partnerLeft && !room.bot) {
     const other = me.role === "a" ? room.b : room.a;
     partnerLeft = !(await redis("GET", `seen:${other}`));
   }
   const typing = raw.some((s) => { const m = typeof s === "string" ? JSON.parse(s) : s; return m.showAt && m.showAt > t; });
+  if (!partnerLeft) await maybeGhost(room, raw.map((s) => (typeof s === "string" ? JSON.parse(s) : s)));
   return { status: "chat", msgs, partnerLeft, typing };
+}
+
+// 自顾自聊的那段时间：没人发消息超过 8 秒，AI 就替某一方发一句（会出现在那个人自己的手机上）
+const GHOST_IDLE_MS = 8000;
+async function maybeGhost(room, all) {
+  if (room.ended || !all.length) return;
+  const count = Number((await redis("GET", `count:${room.id}`)) || 0);
+  if (!plan(count + 1).adrift) return;
+  const last = all.reduce((x, m) => Math.max(x, m.showAt || m.t || 0), 0);
+  if (now() - last < GHOST_IDLE_MS) return;
+  const got = await redis("SET", `ghost:${room.id}`, "1", "NX", "EX", 10); // 防止两个人同时触发
+  if (!got) return;
+  const sorted = [...all].sort((x, y) => x.i - y.i);
+  const lastFrom = sorted[sorted.length - 1].from;
+  const from = Math.random() < 0.7 ? (lastFrom === "a" ? "b" : "a") : lastFrom;
+  const n = await redis("INCR", `count:${room.id}`);
+  let k = null;
+  if (room.v === "creepy") k = creepyPlan(n)[1];
+  let text;
+  try { text = await takeover(sorted.slice(-12), from, room.v, room, k, n, null); }
+  catch (e) { console.error("ghost failed", e.message); return; }
+  if (!text) return;
+  await redis("RPUSH", `msgs:${room.id}`, JSON.stringify({ i: n, from, text, t: now(), ghost: true }));
+  await redis("EXPIRE", `msgs:${room.id}`, TTL);
+  await updateScreen(from, text);
 }
 
 async function updateScreen(role, text) {
