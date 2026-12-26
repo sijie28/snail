@@ -106,10 +106,12 @@ const DIRECTIONS = {
     "Warm or curious words become neutral or dismissive. At the highest level the writer sounds like a detached machine: " +
     "short, declarative, no warmth, no questions, but still about the current topic.",
   creepy:
-    "DIRECTION: every change makes the message quietly unsettling, as if the writer is watching, knows something they should not, " +
-    "or is not quite human. Stay calm and soft-spoken. No gore, no violence, no threats, nothing that could be read as real danger. " +
-    "At the highest levels a swapped word may point to the snail, the screen, the room, being watched, " +
-    "or the people standing around them, but still within the same length."
+    "DIRECTION: plain, everyday texting language only. NEVER poetic, literary, dramatic or atmospheric: " +
+    "no metaphors, no mood words (dark, cold, silent, night, wind, shadow, whisper, soul, bones, chill). " +
+    "The wrongness comes only from WHAT is said, not from fancy words: the message drifts toward an obsession " +
+    "the writer never brought up (given below), insists on it, asks oddly specific mundane questions about it, " +
+    "repeats a phrase, or casually knows small things it should not. It should read like a normal person texting " +
+    "who is slightly, quietly wrong. No violence, no threats."
 };
 
 const TAMPER_PROMPT =
@@ -156,11 +158,31 @@ const TAKEOVER_PROMPT =
 const TAKEOVER_DIRECTIONS = {
   random: "",
   cold: "Both speakers are cold, flat and detached, like two machines exchanging short statements.",
-  creepy: "The conversation is quietly unsettling: calm, soft-spoken, as if both are watching the room, the snail and the screen. No violence, no threats."
+  creepy:
+    "Both speakers text in plain everyday language, never poetic or dramatic, no mood words. " +
+    "But they keep circling back to the obsession given below, calmly, as if it were normal. " +
+    "They ask each other oddly specific mundane questions, repeat each other's phrases, agree too fast. No violence, no threats."
 };
 
-async function takeover(history, from, v) {
-  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] : "";
+// creepy 版：每个对话随机一个"执念"，AI 会把话题一直往它身上拐
+const OBSESSIONS = [
+  "the person standing behind you",
+  "your teeth",
+  "whether you locked the door",
+  "your hands",
+  "what you ate today",
+  "counting things",
+  "the snail",
+  "how you sleep",
+  "the other person's real name",
+  "being looked at right now",
+  "your neighbour",
+  "the second person in the room"
+];
+const obsessionLine = (room) => (room && room.fix ? ` The obsession is: ${room.fix}.` : "");
+
+async function takeover(history, from, v, room) {
+  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] + obsessionLine(room) : "";
   const input =
     `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
     `Next message from ${from.toUpperCase()}:`;
@@ -170,18 +192,18 @@ async function takeover(history, from, v) {
   return out.slice(0, 80);
 }
 
-async function tamper(text, n, history, from, v) {
+async function tamper(text, n, history, from, v, room) {
   const level = tamperLevel(n);
   if (level === 0) return text;
   if (level === 5) {
-    try { return (await takeover(history, from, v)) || text; }
+    try { return (await takeover(history, from, v, room)) || text; }
     catch (e) { console.error("takeover failed", e.message); return text; }
   }
   try {
     const input =
       `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
       `Rule: ${LEVEL_RULES[level]}\n\nNEW MESSAGE from ${from.toUpperCase()}:\n${text}`;
-    const dir = DIRECTIONS[v] || "";
+    const dir = DIRECTIONS[v] ? DIRECTIONS[v] + obsessionLine(room) : "";
     const prompt = TAMPER_PROMPT + (dir ? " " + dir : "");
     let out = await askAI(prompt, input);
     if (tooLong(out, text)) out = await askAI(prompt, input + "\n\n(Your last attempt was too long. Same length as the original or shorter.)");
@@ -210,6 +232,7 @@ const now = () => Date.now();
 
 async function createRoom(a, b, v) {
   const room = { id: rid(), a, b, v, bot: b === "bot", ended: false, created: now() };
+  if (v === "creepy") room.fix = OBSESSIONS[Math.floor(Math.random() * OBSESSIONS.length)];
   await setJSON(`room:${room.id}`, room);
   await setJSON(`user:${a}`, { room: room.id, role: "a" });
   if (b !== "bot") await setJSON(`user:${b}`, { room: room.id, role: "b" });
@@ -277,7 +300,7 @@ async function pushMsg(room, from, text, extra = {}) {
     .sort((x, y) => x.i - y.i);
   const n = await redis("INCR", `count:${room.id}`);
   await redis("EXPIRE", `count:${room.id}`, TTL);
-  const shown = await tamper(text, n, history, from, room.v);
+  const shown = await tamper(text, n, history, from, room.v, room);
   const msg = { i: n, from, text: shown, t: now(), ...extra };
   await redis("RPUSH", `msgs:${room.id}`, JSON.stringify(msg));
   await redis("EXPIRE", `msgs:${room.id}`, TTL);
