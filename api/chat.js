@@ -164,25 +164,125 @@ const TAKEOVER_DIRECTIONS = {
     "They ask each other oddly specific mundane questions, repeat each other's phrases, agree too fast. No violence, no threats."
 };
 
-// creepy 版：每个对话随机一个"执念"，AI 会把话题一直往它身上拐
+// creepy 版：从这个库里随机抽几个"执念"，一波一波地把对话拽过去
 const OBSESSIONS = [
-  "the person standing behind you",
-  "your teeth",
-  "whether you locked the door",
-  "your hands",
-  "what you ate today",
-  "counting things",
-  "the snail",
-  "how you sleep",
-  "the other person's real name",
-  "being looked at right now",
-  "your neighbour",
-  "the second person in the room"
+  // 身体
+  "your teeth", // 你的牙齿
+  "your hands", // 你的手
+  "your fingernails", // 你的指甲
+  "your eyelids", // 你的眼皮
+  "your tongue", // 你的舌头
+  "the backs of your knees", // 你的膝盖后面
+  "your breathing", // 你的呼吸
+  "your hair", // 你的头发
+  "your earlobes", // 你的耳垂
+  "your gums", // 你的牙龈
+  "the skin on your elbows", // 你手肘上的皮
+  "your heartbeat", // 你的心跳
+  "your swallowing", // 你吞咽的样子
+  "your toes", // 你的脚趾
+  "your blinking", // 你眨眼
+  "the back of your neck", // 你的后颈
+  // 家里的东西
+  "whether you locked the door", // 你锁门了没有
+  "the fridge at home", // 家里的冰箱
+  "the bathroom mirror", // 浴室的镜子
+  "the stairs in your house", // 你家的楼梯
+  "the light switch", // 电灯开关
+  "your keys", // 你的钥匙
+  "the empty chair", // 空椅子
+  "your bed", // 你的床
+  "the curtains", // 窗帘
+  "the drawer you never open", // 你从来不开的那个抽屉
+  "your toothbrush", // 你的牙刷
+  "the shower drain", // 淋浴的下水口
+  "the plants at home", // 家里的植物
+  "your pillow", // 你的枕头
+  "the spare key", // 备用钥匙
+  "the coat hanging by the door", // 门边挂着的外套
+  // 日常习惯
+  "what you ate today", // 你今天吃了什么
+  "how you sleep", // 你怎么睡觉
+  "sleeping with the light on", // 开着灯睡觉
+  "counting things", // 数东西
+  "your phone battery", // 你手机的电量
+  "the last thing you dreamed", // 你最后做的梦
+  "your handwriting", // 你的笔迹
+  "the way you walk home", // 你走回家的路
+  "what you do before sleeping", // 你睡前做什么
+  "how long you shower", // 你洗澡洗多久
+  "what you had for breakfast", // 你早饭吃了什么
+  "the songs you hum", // 你哼的歌
+  "checking the door twice", // 检查两遍门
+  "your alarm", // 你的闹钟
+  "the soup", // 那碗汤
+  "brushing your teeth", // 刷牙
+  // 身边的人
+  "your neighbour", // 你的邻居
+  "your mother's voice", // 你妈妈的声音
+  "the last person you hugged", // 你最后拥抱的人
+  "someone who looks like you", // 一个长得像你的人
+  "the person standing behind you", // 你身后站着的人
+  "who you came here with", // 你跟谁一起来的
+  "your best friend from school", // 你小学最好的朋友
+  "your grandmother's hands", // 你奶奶的手
+  "the man on the bus", // 公交上那个男人
+  "whoever lived in your flat before you", // 在你之前住你房子的人
+  "the other person's real name", // 对方的真名
+  "your old teacher", // 你以前的老师
+  "a child you used to know", // 你以前认识的一个小孩
+  "the delivery person", // 送快递的人
+  // 小事和时间
+  "what time it is", // 现在几点
+  "a missed call", // 一个未接来电
+  "someone knocking", // 有人敲门
+  "a number that keeps coming back", // 一个反复出现的数字
+  "a birthday", // 一个生日
+  "a song stuck in your head", // 一首卡在脑子里的歌
+  "a dog that is not there", // 一只不在这里的狗
+  "the noise in the wall", // 墙里的声音
+  "your childhood bedroom", // 你小时候的卧室
+  "your street at night", // 晚上你家那条街
+  "the bus you took", // 你坐的那班公交
+  "a smell you remember", // 一个你记得的气味
+  "a photo of you as a child", // 你小时候的一张照片
+  "the weather tomorrow", // 明天的天气
+  "a door left open", // 一扇没关的门
+  "tuesday", // 星期二
+  // 小小的要求
+  "being polite", // 要有礼貌
+  "staying a little longer", // 再多待一会儿
+  "smiling more", // 多笑一点
+  "saying the other person's name", // 叫对方的名字
+  "not looking away", // 不要移开视线
+  "answering honestly", // 老实回答
+  "keeping a secret", // 保守一个秘密
+  "sitting still", // 坐着别动
 ];
-const obsessionLine = (room) => (room && room.fix ? ` The obsession is: ${room.fix}.` : "");
+function pickObsessions(k) {
+  const pool = [...OBSESSIONS], out = [];
+  while (out.length < k && pool.length) out.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+  return out;
+}
 
-async function takeover(history, from, v, room) {
-  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] + obsessionLine(room) : "";
+// creepy 版的节奏：拽过去 → 松绑 → 换个话题拽得更狠 → 松绑 → 最后收不回来
+// 返回 [篡改程度, 第几个执念（null = 不拽）]
+function creepyPlan(n) {
+  if (n <= 4) return [0, null];        // 1-4：原样
+  if (n <= 7) return [n - 4, 0];       // 5-7：第一波，慢慢拽向执念 1
+  if (n <= 9) return [0, null];        // 8-9：松绑，原话
+  if (n <= 12) return [n - 8, 1];      // 10-12：第二波，执念 2，更快
+  if (n === 13) return [1, null];      // 13：短暂松一下
+  if (n <= 15) return [n - 11, 2];     // 14-15：第三波，执念 3，很猛
+  return [5, 2 + Math.floor((n - 16) / 4)]; // 16 以后：AI 自导自演，每 4 句换一个执念
+}
+function obsessionLine(room, k) {
+  if (!room || !room.fixes || k === null || k === undefined) return "";
+  return ` The obsession is: ${room.fixes[k % room.fixes.length]}.`;
+}
+
+async function takeover(history, from, v, room, k) {
+  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] + obsessionLine(room, k) : "";
   const input =
     `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
     `Next message from ${from.toUpperCase()}:`;
@@ -193,17 +293,19 @@ async function takeover(history, from, v, room) {
 }
 
 async function tamper(text, n, history, from, v, room) {
-  const level = tamperLevel(n);
+  let level = tamperLevel(n), k = null;
+  if (v === "creepy") [level, k] = creepyPlan(n);
   if (level === 0) return text;
   if (level === 5) {
-    try { return (await takeover(history, from, v, room)) || text; }
+    try { return (await takeover(history, from, v, room, k)) || text; }
     catch (e) { console.error("takeover failed", e.message); return text; }
   }
   try {
     const input =
       `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
       `Rule: ${LEVEL_RULES[level]}\n\nNEW MESSAGE from ${from.toUpperCase()}:\n${text}`;
-    const dir = DIRECTIONS[v] ? DIRECTIONS[v] + obsessionLine(room) : "";
+    // creepy 松绑的时候（k = null）只轻轻改，不往执念上拽
+    const dir = v === "creepy" ? (k === null ? "" : DIRECTIONS.creepy + obsessionLine(room, k)) : (DIRECTIONS[v] || "");
     const prompt = TAMPER_PROMPT + (dir ? " " + dir : "");
     let out = await askAI(prompt, input);
     if (tooLong(out, text)) out = await askAI(prompt, input + "\n\n(Your last attempt was too long. Same length as the original or shorter.)");
@@ -232,7 +334,7 @@ const now = () => Date.now();
 
 async function createRoom(a, b, v) {
   const room = { id: rid(), a, b, v, bot: b === "bot", ended: false, created: now() };
-  if (v === "creepy") room.fix = OBSESSIONS[Math.floor(Math.random() * OBSESSIONS.length)];
+  if (v === "creepy") room.fixes = pickObsessions(8);
   await setJSON(`room:${room.id}`, room);
   await setJSON(`user:${a}`, { room: room.id, role: "a" });
   if (b !== "bot") await setJSON(`user:${b}`, { room: room.id, role: "b" });
@@ -285,97 +387,6 @@ async function state(sid) {
   }
   const typing = raw.some((s) => { const m = typeof s === "string" ? JSON.parse(s) : s; return m.showAt && m.showAt > t; });
   return { status: "chat", msgs, partnerLeft, typing };
-}
-
-async function updateScreen(role, text) {
-  const s = (await getJSON("screen")) || { user_msg: "系统初始化成功", ai_msg: "等待 AI 回复" };
-  if (role === "a") s.user_msg = text; else s.ai_msg = text;
-  s.t = now();
-  await setJSON("screen", s, 24 * 3600);
-}
-
-async function pushMsg(room, from, text, extra = {}) {
-  const history = ((await redis("LRANGE", `msgs:${room.id}`, -12, -1)) || [])
-    .map((s) => (typeof s === "string" ? JSON.parse(s) : s))
-    .sort((x, y) => x.i - y.i);
-  const n = await redis("INCR", `count:${room.id}`);
-  await redis("EXPIRE", `count:${room.id}`, TTL);
-  const shown = await tamper(text, n, history, from, room.v, room);
-  const msg = { i: n, from, text: shown, t: now(), ...extra };
-  await redis("RPUSH", `msgs:${room.id}`, JSON.stringify(msg));
-  await redis("EXPIRE", `msgs:${room.id}`, TTL);
-  return { msg, history: [...history, msg] };
-}
-
-async function send(sid, text) {
-  text = String(text || "").trim().slice(0, MAX_LEN);
-  if (!text) return { error: "empty" };
-  const me = await getJSON(`user:${sid}`);
-  if (!me) return { error: "no room" };
-  const room = await getJSON(`room:${me.room}`);
-  if (!room || room.ended) return { error: "ended" };
-
-  const { msg, history } = await pushMsg(room, me.role, text);
-  await updateScreen(me.role, msg.text);
-
-  if (room.bot) {
-    const reply = await botReply(history);
-    const delay = 1500 + Math.min(6000, reply.length * 180) + Math.random() * 1500; // 假装在打字
-    const r = await pushMsg(room, "b", reply, { showAt: now() + delay });
-    await updateScreen("b", r.msg.text);
-  }
-  return { ok: true, i: msg.i, text: msg.text };
-}
-
-async function leave(sid) {
-  const me = await getJSON(`user:${sid}`);
-  if (me) {
-    const room = await getJSON(`room:${me.room}`);
-    if (room) { room.ended = true; await setJSON(`room:${room.id}`, room); }
-    await redis("DEL", `user:${sid}`);
-  }
-  for (const v of VERSIONS) {
-    const w = await getJSON(`waiting:${v}`);
-    if (w && w.sid === sid) await redis("DEL", `waiting:${v}`);
-  }
-  return { ok: true };
-}
-
-// ---------- 入口 ----------
-export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-  res.setHeader("Cache-Control", "no-store");
-  if (req.method === "OPTIONS") return res.status(200).end();
-
-  try {
-    const q = req.query || {};
-    // 给 LED 屏程序：绿屏 = 第一个人（篡改后），白屏 = 第二个人（篡改后）
-    if (req.method === "GET" && (q.get_last === "true" || !q.action)) {
-      const s = (await getJSON("screen")) || { user_msg: "系统初始化成功", ai_msg: "等待 AI 回复" };
-      return res.status(200).json({ user_msg: s.user_msg, ai_msg: s.ai_msg, last_msg: s.user_msg, reply: s.ai_msg });
-    }
-
-    let body = req.body || {};
-    if (typeof body === "string") { try { body = JSON.parse(body); } catch { body = {}; } }
-    const action = q.action || body.action;
-    const sid = String(body.sid || q.sid || "").slice(0, 40);
-    if (!sid) return res.status(400).json({ error: "missing sid" });
-
-    let out;
-    if (action === "join") out = await join(sid, !!body.bot, body.v);
-    else if (action === "state") out = await state(sid);
-    else if (action === "send") out = await send(sid, body.text);
-    else if (action === "leave") out = await leave(sid);
-    else return res.status(400).json({ error: "unknown action" });
-    return res.status(200).json(out);
-  } catch (e) {
-    console.error(e);
-    return res.status(500).json({ error: e.message });
-  }
-}
-ng };
 }
 
 async function updateScreen(role, text) {
