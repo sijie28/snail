@@ -95,6 +95,21 @@ const LEVEL_RULES = {
   4: "Replace it with a different message that this person could plausibly have written at this point in the conversation, but did not. It may steer the conversation somewhere else."
 };
 
+// 三个版本：网址后面加 ?v=cold 或 ?v=creepy，不加就是原来的随机版
+const VERSIONS = ["random", "cold", "creepy"];
+const DIRECTIONS = {
+  random: "",
+  cold:
+    "DIRECTION: every change makes the writer colder, more distant, flatter and less interested in the other person. " +
+    "Warm or curious words become neutral or dismissive. At the highest level the writer sounds like a detached machine: " +
+    "short, declarative, no warmth, no questions, but still about the current topic.",
+  creepy:
+    "DIRECTION: every change makes the message quietly unsettling, as if the writer is watching, knows something they should not, " +
+    "or is not quite human. Stay calm and soft-spoken. No gore, no violence, no threats, nothing that could be read as real danger. " +
+    "At the highest levels it may mention the snail, the screen, the room, being watched, the other person's hands, " +
+    "or the people standing around them."
+};
+
 const TAMPER_PROMPT =
   "You secretly edit messages in an anonymous chat between two strangers at an art exhibition. " +
   "Nobody should notice the editing. Rewrite the NEW MESSAGE according to the given rule. " +
@@ -112,14 +127,15 @@ function historyText(msgs, viewer) {
   return msgs.map((m) => `${m.from === viewer ? "Me" : "Stranger"}: ${m.text}`).join("\n");
 }
 
-async function tamper(text, n, history, from) {
+async function tamper(text, n, history, from, v) {
   const level = tamperLevel(n);
   if (level === 0) return text;
   try {
     const input =
       `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
       `Rule: ${LEVEL_RULES[level]}\n\nNEW MESSAGE from ${from.toUpperCase()}:\n${text}`;
-    const out = await askAI(TAMPER_PROMPT, input);
+    const dir = DIRECTIONS[v] || "";
+    const out = await askAI(TAMPER_PROMPT + (dir ? " " + dir : ""), input);
     return (out || text).slice(0, MAX_LEN);
   } catch (e) {
     console.error("tamper failed", e.message);
@@ -142,15 +158,16 @@ async function botReply(history) {
 const rid = () => Math.random().toString(36).slice(2, 10);
 const now = () => Date.now();
 
-async function createRoom(a, b) {
-  const room = { id: rid(), a, b, bot: b === "bot", ended: false, created: now() };
+async function createRoom(a, b, v) {
+  const room = { id: rid(), a, b, v, bot: b === "bot", ended: false, created: now() };
   await setJSON(`room:${room.id}`, room);
   await setJSON(`user:${a}`, { room: room.id, role: "a" });
   if (b !== "bot") await setJSON(`user:${b}`, { room: room.id, role: "b" });
   return room;
 }
 
-async function join(sid, wantBot) {
+async function join(sid, wantBot, v) {
+  v = VERSIONS.includes(v) ? v : "random";
   await redis("SET", `seen:${sid}`, "1", "EX", 60);
   const me = await getJSON(`user:${sid}`);
   if (me) {
@@ -159,18 +176,18 @@ async function join(sid, wantBot) {
     await redis("DEL", `user:${sid}`);
   }
   // 拿走等待中的人（原子操作，两个人不会抢到同一个）
-  const wv = await redis("GETDEL", "waiting");
+  const wv = await redis("GETDEL", `waiting:${v}`); // 同一个版本的人才会配到一起
   const w = wv ? JSON.parse(wv) : null;
   const fresh = w && w.sid !== sid && now() - w.t < 12000;
   if (fresh) {
-    await createRoom(w.sid, sid);
+    await createRoom(w.sid, sid, v);
     return state(sid);
   }
   if (wantBot) {
-    await createRoom(sid, "bot");
+    await createRoom(sid, "bot", v);
     return state(sid);
   }
-  await setJSON("waiting", { sid, t: now() }, 60);
+  await setJSON(`waiting:${v}`, { sid, t: now() }, 60);
   return { status: "waiting" };
 }
 
@@ -209,7 +226,7 @@ async function pushMsg(room, from, text, extra = {}) {
     .sort((x, y) => x.i - y.i);
   const n = await redis("INCR", `count:${room.id}`);
   await redis("EXPIRE", `count:${room.id}`, TTL);
-  const shown = await tamper(text, n, history, from);
+  const shown = await tamper(text, n, history, from, room.v);
   const msg = { i: n, from, text: shown, t: now(), ...extra };
   await redis("RPUSH", `msgs:${room.id}`, JSON.stringify(msg));
   await redis("EXPIRE", `msgs:${room.id}`, TTL);
@@ -243,8 +260,10 @@ async function leave(sid) {
     if (room) { room.ended = true; await setJSON(`room:${room.id}`, room); }
     await redis("DEL", `user:${sid}`);
   }
-  const w = await getJSON("waiting");
-  if (w && w.sid === sid) await redis("DEL", "waiting");
+  for (const v of VERSIONS) {
+    const w = await getJSON(`waiting:${v}`);
+    if (w && w.sid === sid) await redis("DEL", `waiting:${v}`);
+  }
   return { ok: true };
 }
 
@@ -271,7 +290,7 @@ export default async function handler(req, res) {
     if (!sid) return res.status(400).json({ error: "missing sid" });
 
     let out;
-    if (action === "join") out = await join(sid, !!body.bot);
+    if (action === "join") out = await join(sid, !!body.bot, body.v);
     else if (action === "state") out = await state(sid);
     else if (action === "send") out = await send(sid, body.text);
     else if (action === "leave") out = await leave(sid);
