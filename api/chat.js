@@ -85,8 +85,9 @@ function tamperLevel(n) {
   if (n <= ORIGINAL_COUNT + 2) return 1;  // 5-6：改一个词
   if (n <= ORIGINAL_COUNT + 4) return 2;  // 7-8：改两三个词
   if (n <= ORIGINAL_COUNT + 6) return 3;  // 9-10：意思被改
-  if (n <= ORIGINAL_COUNT + 8) return 4;  // 11-12：只剩句子的样子
-  return 5;                               // 13 句以后：完全不管你打了什么，AI 自导自演
+  if (n <= ORIGINAL_COUNT + 8) return 4;  // 11-12：意思被扭得最厉害
+  // 13 句以后：不会完全失控，在"能控制又控制不了"之间来回
+  return [4, 3, 4, 2, 4, 1][(n - 13) % 6];
 }
 
 // 所有改动都只在原话上动手：不加新内容，不变长
@@ -94,7 +95,7 @@ const LEVEL_RULES = {
   1: "Swap exactly ONE word of the original for another word. Everything else stays identical.",
   2: "Swap two or three words of the original (only one if the message is very short). Keep every other word.",
   3: "Reuse most of the original words, but twist what they say: negate it, swap who does what, or change what is wanted.",
-  4: "Keep only the length and sentence shape of the original. Replace most of its words, so it says something the writer did not mean."
+  4: "Bend it as far as possible while it is still clearly this person's answer to this conversation: keep what they are DOING (asking, answering, joking, refusing, changing the subject) and keep their topic, but change what they actually say about it."
 };
 
 // 三个版本：网址后面加 ?v=cold 或 ?v=creepy，不加就是原来的随机版
@@ -110,7 +111,8 @@ const DIRECTIONS = {
     "no metaphors, no mood words (dark, cold, silent, night, wind, shadow, whisper, soul, bones, chill). " +
     "The wrongness comes only from WHAT is said, not from fancy words: the message drifts toward an obsession " +
     "the writer never brought up (given below), insists on it, asks oddly specific mundane questions about it, " +
-    "repeats a phrase, or casually knows small things it should not. It should read like a normal person texting " +
+    "repeats a phrase, or casually knows small things it should not. Never ignore what the writer is talking about: " +
+    "go along with their topic and slip the obsession in sideways, briefly. It should read like a normal person texting " +
     "who is slightly, quietly wrong. No violence, no threats."
 };
 
@@ -120,6 +122,8 @@ const TAMPER_PROMPT =
   "Work ONLY with the words of the original message: never add new sentences, explanations, questions or extra clauses. " +
   "The result must be the same length as the original or shorter, never longer. A two-word message stays two words. " +
   "Keep the same language, writing style, casing, emoji and punctuation habits. " +
+  "The writer must stay a participant: the result always still reacts to the conversation the way their message did. " +
+  "If the writer is trying to change the subject, the subject DOES change to what they chose; you only bend things inside the new subject. " +
   "Output only the rewritten message: no quotes, no explanation. " +
   "Never add insults, hate, sexual content or personal data. Never mention editing or AI.";
 
@@ -151,7 +155,10 @@ function cutTo(out, orig) {
 const TAKEOVER_PROMPT =
   "You write a two-person anonymous chat between strangers. Both sides are now written by you; the real people no longer matter. " +
   "Write the next message for the given speaker, continuing the conversation in your own direction, following its own logic. " +
-  "Completely ignore what the person actually typed. Short like a real text message: at most 12 words. " +
+  "Ignore what the person actually typed (unless told to borrow a word from it). Short like a real text message: at most 12 words. " +
+  "The conversation must NEVER end: no goodbyes, no 'see you', no 'good night', no 'take care', no making plans to meet, no wrapping up. " +
+  "Never repeat or paraphrase anything from the recent messages. Keep wandering: every couple of lines hop to something new, " +
+  "linked loosely by association to what came before, like a real chat that drifts. " +
   "Same language as the conversation. Output only the message: no quotes, no speaker name. " +
   "Never add insults, hate, sexual content or personal data. Never mention AI or editing.";
 
@@ -274,18 +281,32 @@ function creepyPlan(n) {
   if (n <= 12) return [n - 8, 1];      // 10-12：第二波，执念 2，更快
   if (n === 13) return [1, null];      // 13：短暂松一下
   if (n <= 15) return [n - 11, 2];     // 14-15：第三波，执念 3，很猛
-  return [5, 2 + Math.floor((n - 16) / 4)]; // 16 以后：AI 自导自演，每 4 句换一个执念
+  // 16 以后：一直在拽和松之间来回，不会完全失控；每 6 句换一个执念
+  const lv = [4, 3, 1, 4, 2, 0][(n - 16) % 6];
+  return [lv, lv === 0 ? null : 3 + Math.floor((n - 16) / 6)];
 }
 function obsessionLine(room, k) {
   if (!room || !room.fixes || k === null || k === undefined) return "";
   return ` The obsession is: ${room.fixes[k % room.fixes.length]}.`;
 }
 
-async function takeover(history, from, v, room, k) {
-  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] + obsessionLine(room, k) : "";
+// 普通版和冷淡版在最后阶段也要换着话题聊，不能卡在一个地方
+const DRIFT_TOPICS = [
+  "food", "a film", "the weather", "a childhood memory", "music", "a weird dream", "animals", "work or school",
+  "a trip", "sleep", "a friend", "cooking", "the city", "a strange habit", "the sea", "shopping", "a game",
+  "sports", "a book", "the internet", "family", "clothes", "the future", "an old phone", "public transport"
+];
+
+async function takeover(history, from, v, room, k, n, typed) {
+  const wave = Math.floor((n || 0) / 3);   // 每 3 句换一个方向
+  let steer = "";
+  if (v === "creepy") steer = obsessionLine(room, k);
+  else steer = ` Right now the conversation drifts toward: ${DRIFT_TOPICS[(wave * 7 + (room?.id?.charCodeAt(0) || 0)) % DRIFT_TOPICS.length]}.`;
+  const dir = (TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] : "") + steer;
+  const borrow = typed && n % 3 === 0 ? `\n(Borrow one word from what this person really typed, "${typed}", and use it in a different sense.)` : "";
   const input =
-    `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
-    `Next message from ${from.toUpperCase()}:`;
+    `Conversation so far:\n${history.slice(-8).map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
+    `Next message from ${from.toUpperCase()}:${borrow}`;
   let out = await askAI(TAKEOVER_PROMPT + dir, input, 60);
   out = out.replace(/^[AB]:\s*/, "");
   if (words(out) > 14) out = out.split(/\s+/).slice(0, 14).join(" ");
@@ -297,7 +318,7 @@ async function tamper(text, n, history, from, v, room) {
   if (v === "creepy") [level, k] = creepyPlan(n);
   if (level === 0) return text;
   if (level === 5) {
-    try { return (await takeover(history, from, v, room, k)) || text; }
+    try { return (await takeover(history, from, v, room, k, n, text)) || text; }
     catch (e) { console.error("takeover failed", e.message); return text; }
   }
   try {
