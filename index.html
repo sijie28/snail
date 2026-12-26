@@ -2,62 +2,196 @@
 <html>
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>talk to me</title>
 <style>
 *{ margin:0; padding:0; box-sizing:border-box; }
-body{ background:black; font-family:Helvetica, Arial, sans-serif; height:100vh; display:flex; flex-direction:column; }
+body{ background:black; font-family:Helvetica, Arial, sans-serif; height:100vh; height:100dvh; display:flex; flex-direction:column; }
 #chat{ flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px; }
 .message{ max-width:75%; padding:14px 18px; border-radius:18px; font-size:18px; line-height:1.5; word-break:break-word; }
 .ai{ align-self:flex-start; background:white; color:black; border-bottom-left-radius:4px; }
 .user{ align-self:flex-end; background:#39ff75; color:black; border-bottom-right-radius:4px; }
+.system{ align-self:center; color:#777; font-size:15px; text-align:center; padding:8px 0; }
+.dots::after{ content:""; animation:dots 1.4s steps(4,end) infinite; }
+@keyframes dots{ 0%{content:""} 25%{content:"."} 50%{content:".."} 75%{content:"..."} }
 .input-bar{ display:flex; gap:10px; padding:15px; background:black; border-top:1px solid #222; }
 .input-bar input{ flex:1; padding:14px 18px; border:none; border-radius:24px; font-size:16px; outline:none; }
+.input-bar input:disabled{ background:#333; }
 .input-bar button{ border:none; padding:0 20px; border-radius:24px; background:#39ff75; color:black; cursor:pointer; font-size:16px; }
+.input-bar button:disabled{ background:#333; color:#666; }
+#again{ display:none; align-self:center; border:none; padding:12px 22px; border-radius:24px; background:#39ff75; color:black; font-size:16px; cursor:pointer; margin-top:6px; }
 </style>
 </head>
 <body>
 <div id="chat"></div>
 <div class="input-bar">
-  <input id="message" placeholder="say something...">
-  <button onclick="sendMessage()">send</button>
+  <input id="message" placeholder="say something..." maxlength="120" disabled>
+  <button id="send" onclick="sendMessage()" disabled>send</button>
 </div>
 
 <script>
-async function sendMessage() {
-  const input = document.getElementById("message");
-  const text = input.value.trim();
-  if(!text) return;
+const API = "/api/chat";
+const BOT_AFTER_MS = 20000;   // 等 20 秒没人来
+const POLL_MS = 1500;
 
-  const chat = document.getElementById("chat");
-  const userMessage = document.createElement("div");
-  userMessage.className = "message user";
-  userMessage.innerText = text;
-  chat.appendChild(userMessage);
-  input.value = "";
-  chat.scrollTop = chat.scrollHeight;
+function newSid(){ return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+let sid;
+try { sid = sessionStorage.getItem("snail_sid") || newSid(); sessionStorage.setItem("snail_sid", sid); }
+catch(e){ sid = newSid(); }
 
-  const loading = document.createElement("div");
-  loading.className = "message ai";
-  loading.innerText = "...";
-  chat.appendChild(loading);
-  chat.scrollTop = chat.scrollHeight;
+const chat = document.getElementById("chat");
+const input = document.getElementById("message");
+const sendBtn = document.getElementById("send");
 
-  try {
-    // 🚀 重点：给自己的 Vercel 后端发消息，顺便命令它在服务器内存里把这句话存下来！
-    const response = await fetch("/api/chat?store_last=true", {
-      method:"POST",
-      headers:{ "Content-Type":"application/json" },
-      body:JSON.stringify({ message:text })
-    });
-    const data = await response.json();
-    loading.innerText = data.reply || "no output";
-  } catch (err) {
-    loading.innerText = "网络似乎有点问题...";
-  }
-  chat.scrollTop = chat.scrollHeight;
+let mode = "start";          // start | waiting | chat | ended
+let waitStart = 0;
+let rendered = new Map();    // 消息编号 -> 气泡
+let typingEl = null;
+let busy = false;
+
+async function api(action, data = {}){
+  const r = await fetch(API + "?action=" + action, {
+    method:"POST", headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ sid, ...data })
+  });
+  return r.json();
 }
-document.getElementById("message").addEventListener("keypress", function(e) { if (e.key === "Enter") sendMessage(); });
+
+function scrollDown(){ chat.scrollTop = chat.scrollHeight; }
+function setInput(on){ input.disabled = !on; sendBtn.disabled = !on; if(on) input.focus(); }
+
+function system(text, dots){
+  const d = document.createElement("div");
+  d.className = "system" + (dots ? " dots" : "");
+  d.innerText = text;
+  chat.appendChild(d); scrollDown();
+  return d;
+}
+
+function bubble(mine, text){
+  const d = document.createElement("div");
+  d.className = "message " + (mine ? "user" : "ai");
+  d.innerText = text;
+  if (typingEl) chat.insertBefore(d, typingEl); else chat.appendChild(d);
+  scrollDown();
+  return d;
+}
+
+// 按编号排好顺序（防止两边同时发消息时顺序乱）
+function place(el, i){
+  let after = null;
+  for (const [j, e] of rendered) if (j > i && e !== el && (!after || j < after.j)) after = { j, e };
+  if (after) chat.insertBefore(el, after.e);
+  rendered.set(i, el);
+}
+
+// 自己的原话慢慢变成被篡改后的样子
+function morph(el, from, to){
+  if (from === to) return;
+  const a = Array.from(from), b = Array.from(to);
+  const len = Math.max(a.length, b.length);
+  const step = Math.max(25, Math.min(70, 1400 / len));
+  let k = 0;
+  setTimeout(function tick(){
+    k++;
+    el.innerText = b.slice(0, k).join("") + a.slice(k).join("");
+    if (k < len) setTimeout(tick, step); else el.innerText = to;
+  }, 900);
+}
+
+function showTyping(on){
+  if (on && !typingEl){ typingEl = document.createElement("div"); typingEl.className = "message ai dots"; chat.appendChild(typingEl); scrollDown(); }
+  if (!on && typingEl){ typingEl.remove(); typingEl = null; }
+}
+
+function reset(){
+  chat.innerHTML = ""; rendered = new Map(); typingEl = null;
+}
+
+async function startWaiting(bot){
+  reset();
+  mode = "waiting"; waitStart = Date.now();
+  setInput(false);
+  system("waiting for someone", true);
+  await api("leave").catch(()=>{});
+  handle(await api("join"));
+}
+
+function handle(s){
+  if (!s || s.error) return;
+  if (s.status === "waiting" || s.status === "none"){
+    if (mode === "chat") return endChat();
+    return;
+  }
+  if (s.status === "chat"){
+    if (mode !== "chat"){
+      reset(); mode = "chat";
+      system("you are talking to a stranger.");
+      setInput(true);
+    }
+    for (const m of s.msgs){
+      if (rendered.has(m.i)) continue;
+      place(bubble(m.mine, m.text), m.i);
+    }
+    showTyping(!!s.typing);
+    if (s.partnerLeft) endChat();
+  }
+}
+
+function endChat(){
+  if (mode === "ended") return;
+  mode = "ended";
+  showTyping(false);
+  setInput(false);
+  system("the stranger is gone.");
+  const b = document.createElement("button");
+  b.id = "again"; b.style.display = "block"; b.innerText = "talk to someone new";
+  b.onclick = () => startWaiting();
+  chat.appendChild(b); scrollDown();
+}
+
+async function sendMessage(){
+  const text = input.value.trim();
+  if (!text || mode !== "chat" || busy) return;
+  input.value = "";
+  busy = true;
+  const el = bubble(true, text);
+  try {
+    const r = await api("send", { text });
+    if (r.ok){
+      place(el, r.i);
+      morph(el, text, r.text);
+      handle(await api("state"));
+    } else if (r.error === "ended" || r.error === "no room") {
+      endChat();
+    }
+  } catch(e){
+    system("signal lost.");
+  }
+  busy = false;
+}
+
+async function poll(){
+  try {
+    if (mode === "waiting"){
+      const bot = Date.now() - waitStart > BOT_AFTER_MS;
+      handle(await api("join", { bot }));
+    } else if (mode === "chat"){
+      handle(await api("state"));
+    }
+  } catch(e){}
+  setTimeout(poll, POLL_MS);
+}
+
+input.addEventListener("keypress", e => { if (e.key === "Enter") sendMessage(); });
+
+// 打开网页：如果刷新前在聊天，就接着聊；否则开始等人
+(async () => {
+  mode = "waiting"; waitStart = Date.now();
+  system("waiting for someone", true);
+  try { handle(await api("join")); } catch(e){}
+  poll();
+})();
 </script>
 </body>
 </html>
