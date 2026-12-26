@@ -375,3 +375,95 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: e.message });
   }
 }
+ng };
+}
+
+async function updateScreen(role, text) {
+  const s = (await getJSON("screen")) || { user_msg: "系统初始化成功", ai_msg: "等待 AI 回复" };
+  if (role === "a") s.user_msg = text; else s.ai_msg = text;
+  s.t = now();
+  await setJSON("screen", s, 24 * 3600);
+}
+
+async function pushMsg(room, from, text, extra = {}) {
+  const history = ((await redis("LRANGE", `msgs:${room.id}`, -12, -1)) || [])
+    .map((s) => (typeof s === "string" ? JSON.parse(s) : s))
+    .sort((x, y) => x.i - y.i);
+  const n = await redis("INCR", `count:${room.id}`);
+  await redis("EXPIRE", `count:${room.id}`, TTL);
+  const shown = await tamper(text, n, history, from, room.v, room);
+  const msg = { i: n, from, text: shown, t: now(), ...extra };
+  await redis("RPUSH", `msgs:${room.id}`, JSON.stringify(msg));
+  await redis("EXPIRE", `msgs:${room.id}`, TTL);
+  return { msg, history: [...history, msg] };
+}
+
+async function send(sid, text) {
+  text = String(text || "").trim().slice(0, MAX_LEN);
+  if (!text) return { error: "empty" };
+  const me = await getJSON(`user:${sid}`);
+  if (!me) return { error: "no room" };
+  const room = await getJSON(`room:${me.room}`);
+  if (!room || room.ended) return { error: "ended" };
+
+  const { msg, history } = await pushMsg(room, me.role, text);
+  await updateScreen(me.role, msg.text);
+
+  if (room.bot) {
+    const reply = await botReply(history);
+    const delay = 1500 + Math.min(6000, reply.length * 180) + Math.random() * 1500; // 假装在打字
+    const r = await pushMsg(room, "b", reply, { showAt: now() + delay });
+    await updateScreen("b", r.msg.text);
+  }
+  return { ok: true, i: msg.i, text: msg.text };
+}
+
+async function leave(sid) {
+  const me = await getJSON(`user:${sid}`);
+  if (me) {
+    const room = await getJSON(`room:${me.room}`);
+    if (room) { room.ended = true; await setJSON(`room:${room.id}`, room); }
+    await redis("DEL", `user:${sid}`);
+  }
+  for (const v of VERSIONS) {
+    const w = await getJSON(`waiting:${v}`);
+    if (w && w.sid === sid) await redis("DEL", `waiting:${v}`);
+  }
+  return { ok: true };
+}
+
+// ---------- 入口 ----------
+export default async function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method === "OPTIONS") return res.status(200).end();
+
+  try {
+    const q = req.query || {};
+    // 给 LED 屏程序：绿屏 = 第一个人（篡改后），白屏 = 第二个人（篡改后）
+    if (req.method === "GET" && (q.get_last === "true" || !q.action)) {
+      const s = (await getJSON("screen")) || { user_msg: "系统初始化成功", ai_msg: "等待 AI 回复" };
+      return res.status(200).json({ user_msg: s.user_msg, ai_msg: s.ai_msg, last_msg: s.user_msg, reply: s.ai_msg });
+    }
+
+    let body = req.body || {};
+    if (typeof body === "string") { try { body = JSON.parse(body); } catch { body = {}; } }
+    const action = q.action || body.action;
+    const sid = String(body.sid || q.sid || "").slice(0, 40);
+    if (!sid) return res.status(400).json({ error: "missing sid" });
+
+    let out;
+    if (action === "join") out = await join(sid, !!body.bot, body.v);
+    else if (action === "state") out = await state(sid);
+    else if (action === "send") out = await send(sid, body.text);
+    else if (action === "leave") out = await leave(sid);
+    else return res.status(400).json({ error: "unknown action" });
+    return res.status(200).json(out);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ error: e.message });
+  }
+}
+
