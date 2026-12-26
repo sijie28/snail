@@ -146,7 +146,7 @@ function handle(s){
     }
     for (const m of s.msgs){
       if (rendered.has(m.i)) continue;
-      if (m.mine && pending.length){
+      if (m.mine && !m.ghost && pending.length){
         // 自己刚发的这句已经回来了：用原来那个气泡，不再多画一个
         const p = pending.shift();
         place(p.el, m.i);
