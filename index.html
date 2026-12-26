@@ -12,6 +12,7 @@ body{ background:black; font-family:Helvetica, Arial, sans-serif; height:100vh; 
 .ai{ align-self:flex-start; background:white; color:black; border-bottom-left-radius:4px; }
 .user{ align-self:flex-end; background:#39ff75; color:black; border-bottom-right-radius:4px; }
 .system{ align-self:center; color:#777; font-size:15px; text-align:center; padding:8px 0; }
+.message.sending{ opacity:.55; min-width:56px; }
 .dots::after{ content:""; animation:dots 1.4s steps(4,end) infinite; }
 @keyframes dots{ 0%{content:""} 25%{content:"."} 50%{content:".."} 75%{content:"..."} }
 .input-bar{ display:flex; gap:10px; padding:15px; background:black; border-top:1px solid #222; }
@@ -38,6 +39,8 @@ function newSid(){ return Math.random().toString(36).slice(2) + Date.now().toStr
 let VERSION = "random";   // ?v=cold 或 ?v=creepy
 try { VERSION = new URLSearchParams(location.search).get("v") || "random"; } catch(e){}
 // 每次打开或刷新网页 = 一个新的人，开始新的对话
+let MORPH = false;          // ?morph=1：看得见字在变；默认直接显示改过的
+try { MORPH = new URLSearchParams(location.search).get("morph") === "1"; } catch(e){}
 let sid = newSid();
 try {
   const old = sessionStorage.getItem("snail_sid");
@@ -98,6 +101,7 @@ function place(el, i){
 
 // 自己的原话慢慢变成被篡改后的样子
 function morph(el, from, to){
+  if (!MORPH){ el.innerText = to; el.classList.remove("sending", "dots"); return; }
   if (from === to) return;
   const a = Array.from(from), b = Array.from(to);
   const len = Math.max(a.length, b.length);
@@ -173,7 +177,8 @@ async function sendMessage(){
   if (!text || mode !== "chat" || busy) return;
   input.value = "";
   busy = true;
-  const el = bubble(true, text);
+  const el = bubble(true, MORPH ? text : "");
+  if (!MORPH) el.classList.add("sending", "dots");
   const mine = { el, text };
   pending.push(mine);
   try {
@@ -193,7 +198,7 @@ async function sendMessage(){
     system("signal lost.");
   }
   const k2 = pending.indexOf(mine);
-  if (k2 >= 0) pending.splice(k2, 1);
+  if (k2 >= 0){ pending.splice(k2, 1); if (el.classList.contains("sending")) el.remove(); }
   busy = false;
 }
 
