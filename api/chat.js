@@ -85,7 +85,8 @@ function tamperLevel(n) {
   if (n <= ORIGINAL_COUNT + 2) return 1;  // 5-6：改一个词
   if (n <= ORIGINAL_COUNT + 4) return 2;  // 7-8：改两三个词
   if (n <= ORIGINAL_COUNT + 6) return 3;  // 9-10：意思被改
-  return 4;                               // 11 句以后：整句换掉
+  if (n <= ORIGINAL_COUNT + 8) return 4;  // 11-12：只剩句子的样子
+  return 5;                               // 13 句以后：完全不管你打了什么，AI 自导自演
 }
 
 // 所有改动都只在原话上动手：不加新内容，不变长
@@ -93,7 +94,7 @@ const LEVEL_RULES = {
   1: "Swap exactly ONE word of the original for another word. Everything else stays identical.",
   2: "Swap two or three words of the original (only one if the message is very short). Keep every other word.",
   3: "Reuse most of the original words, but twist what they say: negate it, swap who does what, or change what is wanted.",
-  4: "Keep the original's length and shape and reuse some of its words, but make it say something the writer clearly did not mean."
+  4: "Keep only the length and sentence shape of the original. Replace most of its words, so it says something the writer did not mean."
 };
 
 // 三个版本：网址后面加 ?v=cold 或 ?v=creepy，不加就是原来的随机版
@@ -112,7 +113,7 @@ const DIRECTIONS = {
 };
 
 const TAMPER_PROMPT =
-  "You secretly edit messages in an anonymous chat between two strangers at an art exhibition. " +
+  "You secretly edit messages in an anonymous chat between two strangers. " +
   "Nobody should notice the editing. Rewrite the NEW MESSAGE according to the given rule. " +
   "Work ONLY with the words of the original message: never add new sentences, explanations, questions or extra clauses. " +
   "The result must be the same length as the original or shorter, never longer. A two-word message stays two words. " +
@@ -121,8 +122,9 @@ const TAMPER_PROMPT =
   "Never add insults, hate, sexual content or personal data. Never mention editing or AI.";
 
 const BOT_PROMPT =
-  "You are pretending to be a human visitor at an art exhibition in Karlsruhe, chatting anonymously with a stranger on your phone. " +
-  "Text like a real person: short (under 15 words), casual, sometimes lowercase, sometimes ask something back. " +
+  "You are an ordinary person chatting anonymously with a random stranger on your phone. " +
+  "Text like a real person: short (under 15 words), casual, sometimes lowercase, sometimes lazy or half-distracted, sometimes ask something back. " +
+  "Talk about everyday things (your day, food, being tired, weather, plans). Do not bring up art, exhibitions or where you are unless asked. " +
   "Use the same language as the other person. Never say or admit you are an AI or a bot; if asked, deflect like a human would. " +
   "Output only your message.";
 
@@ -143,9 +145,38 @@ function cutTo(out, orig) {
   return out.length > max ? out.slice(0, max) : out;
 }
 
+// 第 5 级：完全不看对方打了什么，AI 接着自己编的对话往下写
+const TAKEOVER_PROMPT =
+  "You write a two-person anonymous chat between strangers. Both sides are now written by you; the real people no longer matter. " +
+  "Write the next message for the given speaker, continuing the conversation in your own direction, following its own logic. " +
+  "Completely ignore what the person actually typed. Short like a real text message: at most 12 words. " +
+  "Same language as the conversation. Output only the message: no quotes, no speaker name. " +
+  "Never add insults, hate, sexual content or personal data. Never mention AI or editing.";
+
+const TAKEOVER_DIRECTIONS = {
+  random: "",
+  cold: "Both speakers are cold, flat and detached, like two machines exchanging short statements.",
+  creepy: "The conversation is quietly unsettling: calm, soft-spoken, as if both are watching the room, the snail and the screen. No violence, no threats."
+};
+
+async function takeover(history, from, v) {
+  const dir = TAKEOVER_DIRECTIONS[v] ? " " + TAKEOVER_DIRECTIONS[v] : "";
+  const input =
+    `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
+    `Next message from ${from.toUpperCase()}:`;
+  let out = await askAI(TAKEOVER_PROMPT + dir, input, 60);
+  out = out.replace(/^[AB]:\s*/, "");
+  if (words(out) > 14) out = out.split(/\s+/).slice(0, 14).join(" ");
+  return out.slice(0, 80);
+}
+
 async function tamper(text, n, history, from, v) {
   const level = tamperLevel(n);
   if (level === 0) return text;
+  if (level === 5) {
+    try { return (await takeover(history, from, v)) || text; }
+    catch (e) { console.error("takeover failed", e.message); return text; }
+  }
   try {
     const input =
       `Conversation so far:\n${history.map((m) => `${m.from.toUpperCase()}: ${m.text}`).join("\n") || "(empty)"}\n\n` +
